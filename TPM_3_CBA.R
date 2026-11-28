@@ -37,7 +37,7 @@ path_data       <- "/Users/albanbruchig/Documents/School/ETHZ/Fall/Transport Pla
 od_file         <- file.path(path_data, "OD_matrix.csv")              # 1) course material for Part 3
 network_file    <- file.path(path_data, "network.rds")                # 2) course material for Part 3
 zone_dir        <- file.path(path_data, "Materials_for_Trip Generation") # 3) folder with NPVM2010MetroZH.shp
-                                                                       #    (+ .shx, .dbf, .prj), as in Part 2
+#    (+ .shx, .dbf, .prj), as in Part 2
 elasticity_file <- file.path(path_data, "output", "assignment_2_3", "weighted",
                              "all_elasticities.csv")                  # 4) written by our 2.3 script
 out_dir <- file.path(path_data, "output", "assignment_3")             # results are written here
@@ -133,12 +133,12 @@ pt_fare_rule     <- "both"         # "both": origin and destination in the area;
 # zones on Lake Zurich: BFS municipality numbers (= ID_Zo, 2010 boundaries) and names;
 # the zones found are printed in 6d - check the list
 lake_bfs <- c(133, 135, 137, 138, 139, 141, 142,           # Horgen, Kilchberg, Oberrieden, Richterswil,
-                                                           # Rueschlikon, Thalwil, Waedenswil
+              # Rueschlikon, Thalwil, Waedenswil
               151, 152, 153, 154, 155, 156, 158, 159, 161) # Erlenbach, Herrliberg, Hombrechtikon, Kuesnacht,
-                                                           # Maennedorf, Meilen, Staefa, Uetikon, Zollikon
+# Maennedorf, Meilen, Staefa, Uetikon, Zollikon
 lake_municipalities <- c("Kilchberg", "Rüschlikon", "Thalwil", "Oberrieden", "Horgen", "Wädenswil",
-  "Richterswil", "Zollikon", "Küsnacht", "Erlenbach", "Herrliberg", "Meilen", "Uetikon am See",
-  "Männedorf", "Stäfa", "Hombrechtikon", "Rapperswil-Jona", "Freienbach", "Wollerau")   # SZ/SG by name
+                         "Richterswil", "Zollikon", "Küsnacht", "Erlenbach", "Herrliberg", "Meilen", "Uetikon am See",
+                         "Männedorf", "Stäfa", "Hombrechtikon", "Rapperswil-Jona", "Freienbach", "Wollerau")   # SZ/SG by name
 
 run_traffic_sensitivity <- TRUE    # re-run the traffic model for the sensitivity analysis (7)
 
@@ -408,9 +408,9 @@ run_scenario <- function(net, park_add = 0, pt_cost_factor = 1, form = p$elastic
   # 3) mode share impacts with the pivot point approach
   od <- od %>% mutate(
     f_car = pivot_factor(t0, t1, e$car_tcar, form) * pivot_factor(c0, c1, e$car_ccar, form) *
-            pivot_factor(1, pt_factor, e$car_cpt, form),
+      pivot_factor(1, pt_factor, e$car_cpt, form),
     f_pt  = pivot_factor(t0, t1, e$pt_tcar, form) * pivot_factor(c0, c1, e$pt_ccar, form) *
-            pivot_factor(1, pt_factor, e$pt_cpt, form),
+      pivot_factor(1, pt_factor, e$pt_cpt, form),
     MIV1 = MIV * f_car, OEV1 = OEV * f_pt)
   # 4) assignment and vehicle km
   f <- assign_car(net, od, "MIV1")
@@ -442,7 +442,7 @@ run_cba <- function(proj, imp, p, reserve = tunnel_reserve) {
   flows    <- list()
   add <- function(indicator, group, year, value)
     flows[[length(flows) + 1]] <<- tibble(indicator, group, year, value)
-
+  
   # investment and operation
   construction <- if (is.na(proj$construction)) proj$construction_base * (1 + reserve) else proj$construction
   add("Construction costs", "Costs", head(years, proj$build_years), -construction / proj$build_years)
@@ -455,7 +455,7 @@ run_cba <- function(proj, imp, p, reserve = tunnel_reserve) {
     remaining <- (max(ren_idx) + proj$renewal_interval - proj$lifespan) / proj$renewal_interval
     if (remaining > 0) add("Residual value", "Costs", max(op_years), renewal * remaining)
   }
-
+  
   # traffic and external effects in the operating years
   y   <- op_years
   ann <- p$days_per_year
@@ -471,22 +471,22 @@ run_cba <- function(proj, imp, p, reserve = tunnel_reserve) {
   }
   dv <- imp$dvkm
   acc_cost <- dv["highway"] * p$acc_rate["highway"] + dv["tunnel"] * p$acc_rate["highway"] +
-              dv["in_town"] * p$acc_rate["in_town"] + dv["out_town"] * p$acc_rate["out_town"]
+    dv["in_town"] * p$acc_rate["in_town"] + dv["out_town"] * p$acc_rate["out_town"]
   add("Accidents", "External", y, -acc_cost * (1 + p$acc_trend)^(y - 2005) * ann)
   noise_vkm <- dv["highway"] + dv["in_town"] + dv["out_town"]           # no noise in the tunnel
   add("Noise", "External", y, -noise_vkm * p$noise_rate * (1 + p$noise_trend)^(y - 2005) * ann)
   built <- dv["in_town"]; undev <- dv["highway"] + dv["out_town"] + dv["tunnel"]
   pm10_t <- p$ef_pm10 * 1e-6                                            # t per vkm
   health <- pm10_t * (built * (p$uc_pm10_health["built"] + p$uc_pm10_health["regional"]) +
-                      undev * (p$uc_pm10_health["undeveloped"] + p$uc_pm10_health["regional"]))
+                        undev * (p$uc_pm10_health["undeveloped"] + p$uc_pm10_health["regional"]))
   other_air <- pm10_t * (built * (p$uc_pm10_build["built"] + p$uc_pm10_build["regional"]) +
-                         undev * (p$uc_pm10_build["undeveloped"] + p$uc_pm10_build["regional"])) +
-               sum(dv) * (p$ef_nox * 1e-6 * p$uc_nox + p$ef_zinc * 1e-6 * p$uc_zinc)
+                           undev * (p$uc_pm10_build["undeveloped"] + p$uc_pm10_build["regional"])) +
+    sum(dv) * (p$ef_nox * 1e-6 * p$uc_nox + p$ef_zinc * 1e-6 * p$uc_zinc)
   add("Air pollution: health", "External", y, -health * ann)
   add("Air pollution: buildings, vegetation, soil", "External", y, -other_air * ann)
   co2_price <- (p$co2_2010 + p$co2_growth * (y - 2010)) * f_cpi_2005
   add("Climate", "External", y, -sum(dv) * p$ef_co2 * 1e-6 * co2_price * ann)
-
+  
   annual <- bind_rows(flows) %>%
     mutate(value = unname(value), discount = (1 + p$discount_rate)^-(year - p$ref_year),
            pv = value * discount)

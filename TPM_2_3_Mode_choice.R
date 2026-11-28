@@ -488,6 +488,72 @@ ggsave(file.path(out_dir, "fig_test_mode_shares.png"), p_shares,
        width = 16, height = 10, units = "cm", dpi = 300, bg = "white")
 
 
+### Final model: M2 re-estimated on the entire dataset
+# The 80/20 split served model selection and validation (above). Once validated,
+# the selected specification is re-estimated on all trips (training + test), so
+# that the final coefficients use all information. Sections 4-6 (VTT,
+# elasticities, application) use this full-data model.
+data$model_weight <- data$survey_weight / mean(data$survey_weight)   # mean 1 on the full sample
+database <- as.data.frame(data)
+database$chosen_mode <- NULL
+apollo_control$modelName  <- "M2_PT_full_data"
+apollo_control$modelDescr <- "Selected model M2 re-estimated on the entire dataset"
+apollo_fixed <- selected$fixed
+beta_start   <- selected$b                     # training estimates as starting values
+apollo_inputs <- apollo_validateInputs(apollo_beta = beta_start, apollo_fixed = apollo_fixed,
+                                       database = database, apollo_control = apollo_control,
+                                       recycle = FALSE)
+final_model <- apollo_estimate(beta_start, apollo_fixed, apollo_probabilities, apollo_inputs,
+                               estimate_settings = list(writeIter = FALSE))
+apollo_modelOutput(final_model)
+apollo_saveOutput(final_model, list(saveOld = FALSE, saveModelObject = FALSE,
+                                    printFunctions = FALSE, printOutliers = FALSE))
+b <- beta_start
+b[names(final_model$estimate)] <- final_model$estimate   # fixed parameters stay at 0
+
+# coefficients of the final model (Table of the report): training vs full data
+se_full <- final_model$robse
+if (is.null(se_full)) se_full <- final_model$se
+est_names <- setdiff(names(final_model$estimate), apollo_fixed)
+final_coefficients <- data.frame(
+  parameter = est_names,
+  estimate_train = unname(selected$b[est_names]),
+  estimate_full  = unname(final_model$estimate[est_names]),
+  robust_se_full = unname(se_full[est_names]))
+final_coefficients$p_value_full <- 2 * pnorm(-abs(final_coefficients$estimate_full /
+                                                    final_coefficients$robust_se_full))
+print(final_coefficients, digits = 4)
+write_csv(final_coefficients, file.path(out_dir, "final_model_full_data_coefficients.csv"))
+cat(sprintf("Final model estimated on %d trips (training %d + test %d)\n",
+            nrow(data), nrow(estimate_set), nrow(test_set)))
+
+if (b["b_cost"] >= 0 || any(b[c("b_tt_car", "b_tt_pt", "b_tt_bike", "b_tt_walk")] >= 0))
+  warning("Full-data model has non-negative cost/time coefficient(s).")
+
+# interpretation of the ASCs (walk = reference): utility of each mode relative
+# to walking that is not explained by the attributes, expressed in minutes of
+# the mode's own travel time and in CHF
+asc_interpretation <- data.frame(
+  mode = c("car", "pt", "bike"),
+  asc  = unname(b[c("asc_car", "asc_pt", "asc_bike")]),
+  equivalent_minutes = unname(b[c("asc_car", "asc_pt", "asc_bike")] /
+                                b[c("b_tt_car", "b_tt_pt", "b_tt_bike")]),
+  equivalent_CHF     = unname(b[c("asc_car", "asc_pt", "asc_bike")] / b["b_cost"]))
+print(asc_interpretation, digits = 3)
+write_csv(asc_interpretation, file.path(out_dir, "asc_interpretation.csv"))
+
+# with a full set of ASCs, the (weighted) predicted shares reproduce the observed
+# shares of the estimation data
+P_full <- predict_mnl(data, b)
+w_full <- data$model_weight
+full_shares <- data.frame(
+  mode = alternatives,
+  observed_share  = vapply(1:4, function(k) sum(w_full[data$CHOICE == k]) / sum(w_full), numeric(1)),
+  predicted_share = colSums(P_full * w_full) / sum(w_full))
+print(full_shares, digits = 4)
+write_csv(full_shares, file.path(out_dir, "full_data_mode_shares.csv"))
+
+
 ##### ---- 4) Calculate the value of travel time (VTT)  #####
 # time in min, cost in CHF -> VTT [CHF/h] = 60 * b_time / b_cost
 if (abs(b["b_cost"]) < 1e-8) {
@@ -499,7 +565,7 @@ if (abs(b["b_cost"]) < 1e-8) {
                       unname(b["b_cost"]))
   print(vtt)
   write_csv(vtt, file.path(out_dir, "value_of_travel_time.csv"))
-  
+
   # delta method (standard errors); interaction VTTs only if estimated
   expr <- c(car_baseline = "60*b_tt_car/b_cost", pt_baseline = "60*b_tt_pt/b_cost")
   if (!"b_tt_car_male" %in% selected$fixed) expr <- c(expr, car_male_1 = "60*(b_tt_car+b_tt_car_male)/b_cost")
@@ -760,11 +826,11 @@ apply_mode_shares <- function(pair_threshold, suffix) {
   use_origin <- !use_pair & !is.na(merged$n_origin) & merged$n_origin >= OD_MIN_ORIGIN_N
   use_dest   <- !use_pair & !use_origin & !is.na(merged$n_dest) & merged$n_dest >= OD_MIN_DEST_N
   merged$probability_source <- ifelse(use_pair, "OD_pair", ifelse(use_origin, "origin",
-                                                                  ifelse(use_dest, "destination", "regional")))
+                                      ifelse(use_dest, "destination", "regional")))
   for (m in alternatives) {
     merged[[paste0("p_", m)]] <- ifelse(use_pair, merged[[paste0("p_pair_", m)]],
-                                        ifelse(use_origin, merged[[paste0("p_origin_", m)]],
-                                               ifelse(use_dest, merged[[paste0("p_dest_", m)]], regional[[m]])))
+                                 ifelse(use_origin, merged[[paste0("p_origin_", m)]],
+                                 ifelse(use_dest, merged[[paste0("p_dest_", m)]], regional[[m]])))
     merged[[paste0("trips_", m)]] <- merged$trips * merged[[paste0("p_", m)]]
   }
   trcols <- paste0("trips_", alternatives)
