@@ -2,12 +2,13 @@
 # ETH Zurich | Transport Planning Methods | Fall 2026 | Group E
 # Assignment 2.3: Mode choice - multinomial logit (MNL) with Apollo
 # -----------------------------------------------------------------------------
-# Structure follows the course demo script for 2.3 (Xuan He, IVT-ETH):
+# Structure:
 #   0) Define paths and settings
 #   1) Read data and prepare (incl. 80% / 20% split)
 #   2) Define and estimate the models (a. controls, b. parameters,
 #      c. validate inputs, d. model definition, e. estimation, f. output)
 #   3) Prediction performance on the training and test data
+#   3b) Refit the selected M2 on ALL observations after validation (TA feedback)
 #   4) Value of travel time (VTT)
 #   5) Elasticities
 #   6) Apply the model to the trip distribution from 2.2
@@ -15,6 +16,9 @@
 # Model development: M1 basic -> M2 + PT attributes -> M3 + socio-demographics
 #                    -> M4 + interactions with supply attributes.
 # Final model: M2 (behavioural choice; M4 has the lowest BIC, see Section 3).
+# Candidate comparison and test performance remain based on the untouched 80/20
+# household split. Only AFTER validation, M2 is re-estimated on the complete
+# cleaned sample, and all final VTTs, elasticities and OD mode shares use that fit.
 #
 # Confidentiality: no individual MZMV trip, person or household records are
 # written to disk. Section 6 reads the protected MZMV ZIP into memory only.
@@ -33,6 +37,11 @@ library(sf)
 # FALSE = unweighted. Rerun the whole script after changing it.
 USE_WEIGHTS <- TRUE
 weight_col  <- "WP"
+# TRUE runs Section 6 (assignment step 6: modal split of the 2.2 commuting trips),
+# which needs the existing gravity CSV, zone GeoPackage and password-protected
+# MZMV ZIP from your group project directory. Set FALSE only for a quick rerun of
+# the estimation, VTT and elasticities.
+RUN_OD_APPLICATION <- TRUE
 
 # Course-provided mode-choice dataset (Moodle)
 choice_file <- "~/Downloads/ModeChoice_mzmv_tripsWAlternatives.Rda"
@@ -40,7 +49,20 @@ choice_file <- "~/Downloads/ModeChoice_mzmv_tripsWAlternatives.Rda"
 # Project folder with the outputs of 2.1 / 2.2 and the protected MZMV ZIP.
 # The gravity OD matrix MUST be the current 2.2 output (weighted M4 productions,
 # 493,402 trips); it is checked in Section 6.
-project_dir  <- "/Users/albanbruchig/Documents/School/ETHZ/Fall/Transport Planning Methods"
+# This shared group script may be run on either group member's Mac.
+# Choose an existing project directory rather than silently using a stale
+# /Users/... path from the other computer. Adjust these paths if necessary.
+project_dir_candidates <- path.expand(c(
+  "~/Documents/ETH BAUG/Bauingenieurwissenschaften/Master/3. Semester/Transport Planning Methods",
+  "/Users/albanbruchig/Documents/School/ETHZ/Fall/Transport Planning Methods"
+))
+existing_project_dirs <- project_dir_candidates[dir.exists(project_dir_candidates)]
+if (!length(existing_project_dirs)) {
+  stop("Project folder not found. Edit 'project_dir_candidates' near the top of this R script ",
+       "to point to your local Transport Planning Methods folder.")
+}
+project_dir <- existing_project_dirs[1L]
+message("Using project directory: ", project_dir)
 gravity_file <- file.path(project_dir, "output", "assignment_2_2", "modelled_OD_trips.csv")
 zone_file    <- file.path(project_dir, "Materials_for_Trip Generation", "output_2_1",
                           "trip_generation_home_work.gpkg")
@@ -488,62 +510,131 @@ ggsave(file.path(out_dir, "fig_test_mode_shares.png"), p_shares,
        width = 16, height = 10, units = "cm", dpi = 300, bg = "white")
 
 
-### Final model: M2 re-estimated on the entire dataset
-# The 80/20 split served model selection and validation (above). Once validated,
-# the selected specification is re-estimated on all trips (training + test), so
-# that the final coefficients use all information. Sections 4-6 (VTT,
-# elasticities, application) use this full-data model.
-data$model_weight <- data$survey_weight / mean(data$survey_weight)   # mean 1 on the full sample
-database <- as.data.frame(data)
-database$chosen_mode <- NULL
-apollo_control$modelName  <- "M2_PT_full_data"
-apollo_control$modelDescr <- "Selected model M2 re-estimated on the entire dataset"
-apollo_fixed <- selected$fixed
-beta_start   <- selected$b                     # training estimates as starting values
-apollo_inputs <- apollo_validateInputs(apollo_beta = beta_start, apollo_fixed = apollo_fixed,
-                                       database = database, apollo_control = apollo_control,
-                                       recycle = FALSE)
-final_model <- apollo_estimate(beta_start, apollo_fixed, apollo_probabilities, apollo_inputs,
-                               estimate_settings = list(writeIter = FALSE))
-apollo_modelOutput(final_model)
-apollo_saveOutput(final_model, list(saveOld = FALSE, saveModelObject = FALSE,
-                                    printFunctions = FALSE, printOutliers = FALSE))
-b <- beta_start
-b[names(final_model$estimate)] <- final_model$estimate   # fixed parameters stay at 0
+##### ---- 3b) TA feedback: refit selected M2 on the COMPLETE sample  #####
+# IMPORTANT: This happens AFTER the 80/20 evaluation above. The training/test
+# model comparison, confusion matrices, held-out accuracy and held-out log-loss
+# are NOT recalculated with the refitted model; they remain honest validation
+# results of the earlier, training-only fits.
+#
+# Once the specification is chosen, refit that SAME M2 on all usable trips to
+# estimate the final coefficients more precisely. Keep all M2 variables, utility
+# functions, availability rules and the survey weights unchanged.
+#
+# Save all full-sample estimation and application outputs in a separate folder
+# so that they cannot be confused with the original held-out validation files.
+final_out_dir <- file.path(out_dir, "full_sample_M2")
+dir.create(final_out_dir, recursive = TRUE, showWarnings = FALSE)
 
-# coefficients of the final model (Table of the report): training vs full data
-se_full <- final_model$robse
-if (is.null(se_full)) se_full <- final_model$se
-est_names <- setdiff(names(final_model$estimate), apollo_fixed)
-final_coefficients <- data.frame(
-  parameter = est_names,
-  estimate_train = unname(selected$b[est_names]),
-  estimate_full  = unname(final_model$estimate[est_names]),
-  robust_se_full = unname(se_full[est_names]))
-final_coefficients$p_value_full <- 2 * pnorm(-abs(final_coefficients$estimate_full /
-                                                    final_coefficients$robust_se_full))
-print(final_coefficients, digits = 4)
-write_csv(final_coefficients, file.path(out_dir, "final_model_full_data_coefficients.csv"))
+# Preserve the selected training-only model for reference and comparison.
+final_model_train <- final_model
+b_train <- b
+
+# WP scaling does not change coefficients, but full-sample normalisation is
+# appropriate when the pseudo-likelihood now includes ALL observations.
+full_weight_scale <- mean(data$survey_weight)
+stopifnot(is.finite(full_weight_scale), full_weight_scale > 0)
+data$model_weight <- data$survey_weight / full_weight_scale
+
+# Fresh Apollo input with the COMPLETE cleaned dataset, never estimate_set.
+database <- as.data.frame(data)
+database$chosen_mode <- NULL  # only used for the separate validation diagnostics
+apollo_control$modelName <- "M2_PT_full_sample"
+apollo_control$modelDescr <- "Selected M2 (same specification), refit on all usable trips"
+apollo_control$outputDirectory <- final_out_dir
+apollo_fixed <- model_specs$M2$fixed
+
+# Start from converged training M2 coefficients, leaving the fixed terms at 0.
+apollo_beta_full <- b_train
+apollo_inputs <- apollo_validateInputs(
+  apollo_beta = apollo_beta_full,
+  apollo_fixed = apollo_fixed,
+  database = database,
+  apollo_control = apollo_control,
+  recycle = FALSE
+)
+message("Refitting selected M2 on ALL ", nrow(data), " usable observations ...")
+final_model <- apollo_estimate(
+  apollo_beta_full, apollo_fixed, apollo_probabilities, apollo_inputs,
+  estimate_settings = list(writeIter = FALSE)
+)
+apollo_modelOutput(final_model)
+apollo_saveOutput(final_model, list(
+  saveOld = FALSE, saveModelObject = FALSE,
+  printFunctions = FALSE, printOutliers = FALSE
+))
+
+# The new full-sample coefficient vector is now the ONLY vector used by
+# Sections 4, 5 and 6 (VTT, elasticities and spatial OD mode assignment).
+b <- apollo_beta_full
+b[names(final_model$estimate)] <- final_model$estimate
+stopifnot(all(is.finite(b)), length(b) == length(b_train))
+
+# Report-ready aggregate coefficient table and a separate explicit ASC table.
+full_est <- final_model$estimate
+full_se <- final_model$robse
+if (is.null(full_se)) full_se <- final_model$se
+if (is.null(full_se)) stop("No standard errors returned for full-sample M2.")
+full_se <- unname(full_se[names(full_est)])
+full_z <- unname(full_est) / full_se
+full_coef_tbl <- data.frame(
+  parameter = names(full_est),
+  estimate = unname(full_est),
+  robust_se = full_se,
+  z_value = full_z,
+  p_value = 2 * pnorm(-abs(full_z))
+)
+write_csv(full_coef_tbl, file.path(final_out_dir, "M2_full_sample_coefficients.csv"))
+write_csv(data.frame(
+  mode = c("car", "pt", "bike", "walk"),
+  ASC = unname(b[c("asc_car", "asc_pt", "asc_bike", "asc_walk")]),
+  reference = c(FALSE, FALSE, FALSE, TRUE),
+  relative_utility_interpretation = c(
+    "Baseline utility relative to walking; all other attributes held at zero",
+    "Baseline utility relative to walking; all other attributes held at zero",
+    "Baseline utility relative to walking; all other attributes held at zero",
+    "Reference ASC fixed to zero"
+  )
+), file.path(final_out_dir, "M2_full_sample_ASCs.csv"))
+write_csv(data.frame(
+  fit = c("M2_training_for_validation", "M2_full_sample_final"),
+  observations = c(nrow(estimate_set), nrow(data)),
+  weight_normalisation = c(weight_scale, full_weight_scale),
+  role = c("Honest held-out model selection and test performance",
+           "Final coefficients, VTT, elasticities and OD modal split")
+), file.path(final_out_dir, "M2_fit_provenance.csv"))
+write_csv(data.frame(
+  parameter = names(b),
+  M2_training = unname(b_train),
+  M2_full_sample = unname(b),
+  change = unname(b - b_train)
+), file.path(final_out_dir, "M2_training_vs_full_sample_coefficients.csv"))
+
+message("Full-sample M2 refit complete. Final model outputs: ", final_out_dir)
 cat(sprintf("Final model estimated on %d trips (training %d + test %d)\n",
             nrow(data), nrow(estimate_set), nrow(test_set)))
-
+est_names <- setdiff(names(full_est), apollo_fixed)
+print(data.frame(parameter = est_names,
+                 estimate_train = unname(b_train[est_names]),
+                 estimate_full  = unname(b[est_names]),
+                 robust_se_full = full_coef_tbl$robust_se[match(est_names, full_coef_tbl$parameter)],
+                 p_value_full   = full_coef_tbl$p_value[match(est_names, full_coef_tbl$parameter)]),
+      digits = 4)
 if (b["b_cost"] >= 0 || any(b[c("b_tt_car", "b_tt_pt", "b_tt_bike", "b_tt_walk")] >= 0))
-  warning("Full-data model has non-negative cost/time coefficient(s).")
+  warning("Full-sample M2 has non-negative cost/time coefficient(s).")
 
-# interpretation of the ASCs (walk = reference): utility of each mode relative
-# to walking that is not explained by the attributes, expressed in minutes of
-# the mode's own travel time and in CHF
-asc_interpretation <- data.frame(
+# Interpretation of the ASCs (walk = reference): constants expressed in minutes
+# of the mode's own travel time and in CHF (values quoted in the report)
+asc_equiv <- data.frame(
   mode = c("car", "pt", "bike"),
   asc  = unname(b[c("asc_car", "asc_pt", "asc_bike")]),
   equivalent_minutes = unname(b[c("asc_car", "asc_pt", "asc_bike")] /
                                 b[c("b_tt_car", "b_tt_pt", "b_tt_bike")]),
-  equivalent_CHF     = unname(b[c("asc_car", "asc_pt", "asc_bike")] / b["b_cost"]))
-print(asc_interpretation, digits = 3)
-write_csv(asc_interpretation, file.path(out_dir, "asc_interpretation.csv"))
+  equivalent_CHF = unname(b[c("asc_car", "asc_pt", "asc_bike")] / b["b_cost"]))
+print(asc_equiv, digits = 3)
+write_csv(asc_equiv, file.path(final_out_dir, "M2_full_sample_ASC_equivalents.csv"))
 
-# with a full set of ASCs, the (weighted) predicted shares reproduce the observed
-# shares of the estimation data
+# With a full set of ASCs, the WP-weighted predicted shares reproduce the
+# observed shares of the estimation data (check of the ASC interpretation)
 P_full <- predict_mnl(data, b)
 w_full <- data$model_weight
 full_shares <- data.frame(
@@ -551,7 +642,8 @@ full_shares <- data.frame(
   observed_share  = vapply(1:4, function(k) sum(w_full[data$CHOICE == k]) / sum(w_full), numeric(1)),
   predicted_share = colSums(P_full * w_full) / sum(w_full))
 print(full_shares, digits = 4)
-write_csv(full_shares, file.path(out_dir, "full_data_mode_shares.csv"))
+write_csv(full_shares, file.path(final_out_dir, "M2_full_sample_mode_shares.csv"))
+rm(P_full, w_full)
 
 
 ##### ---- 4) Calculate the value of travel time (VTT)  #####
@@ -559,13 +651,14 @@ write_csv(full_shares, file.path(out_dir, "full_data_mode_shares.csv"))
 if (abs(b["b_cost"]) < 1e-8) {
   warning("Generic cost coefficient close to zero: VTT unstable.")
 } else {
-  vtt <- data.frame(group = c("Car: male=0", "Car: male=1", "PT: GA=0", "PT: GA=1"),
-                    CHF_per_hour = 60 * c(b["b_tt_car"], b["b_tt_car"] + b["b_tt_car_male"],
-                                          b["b_tt_pt"],  b["b_tt_pt"]  + b["b_tt_pt_ga"]) /
+  # Final M2 has no socio-demographic travel-time interactions, so report
+  # one car VTT and one PT VTT rather than redundant subgroup values.
+  vtt <- data.frame(group = c("Car", "Public transport"),
+                    CHF_per_hour = 60 * c(b["b_tt_car"], b["b_tt_pt"]) /
                       unname(b["b_cost"]))
   print(vtt)
-  write_csv(vtt, file.path(out_dir, "value_of_travel_time.csv"))
-
+  write_csv(vtt, file.path(final_out_dir, "value_of_travel_time.csv"))
+  
   # delta method (standard errors); interaction VTTs only if estimated
   expr <- c(car_baseline = "60*b_tt_car/b_cost", pt_baseline = "60*b_tt_pt/b_cost")
   if (!"b_tt_car_male" %in% selected$fixed) expr <- c(expr, car_male_1 = "60*(b_tt_car+b_tt_car_male)/b_cost")
@@ -574,7 +667,7 @@ if (abs(b["b_cost"]) < 1e-8) {
                               error = function(e) {
                                 warning("Apollo delta method unsuccessful: ", conditionMessage(e)); NULL })
   if (!is.null(valueTravelTime))
-    write.csv(as.data.frame(valueTravelTime), file.path(out_dir, "value_of_travel_time_delta_method.csv"))
+    write.csv(as.data.frame(valueTravelTime), file.path(final_out_dir, "value_of_travel_time_delta_method.csv"))
 }
 
 
@@ -612,7 +705,16 @@ elasticities <- bind_rows(lapply(seq_len(nrow(elasticity_vars)), function(i) {
              elasticity = unname(e),
              type = ifelse(alternatives == own_mode, "direct", "cross"))
 }))
-write_csv(elasticities, file.path(out_dir, "all_elasticities.csv"))
+write_csv(elasticities, file.path(final_out_dir, "all_elasticities.csv"))
+# The CBA in Section 4 uses car-time, car-cost and PT-cost responses for both
+# car and PT. Export exactly those six full-sample M2 elasticities separately.
+cba_elasticities <- elasticities |>
+  filter(attribute %in% c("totalTravelTime_car", "cost_car", "cost_pt"),
+         response_mode %in% c("car", "pt")) |>
+  select(attribute, response_mode, elasticity)
+stopifnot(nrow(cba_elasticities) == 6L)
+write_csv(cba_elasticities, file.path(final_out_dir,
+                                      "CBA_pivot_elasticities_full_sample.csv"))
 print(filter(elasticities, type == "direct"))
 
 # two cross elasticities: car demand w.r.t. PT time; PT demand w.r.t. car cost
@@ -620,19 +722,21 @@ cross_examples <- elasticities |>
   filter((attribute == "totalTravelTime_pt" & response_mode == "car") |
            (attribute == "cost_car" & response_mode == "pt"))
 print(cross_examples)
-write_csv(cross_examples, file.path(out_dir, "two_cross_elasticities.csv"))
+write_csv(cross_examples, file.path(final_out_dir, "two_cross_elasticities.csv"))
 
 # transfers are a count: report the effect of one additional transfer instead
 plus_transfer <- data
 plus_transfer$transfers_pt <- plus_transfer$transfers_pt + 1
 new_total <- colSums(predict_mnl(plus_transfer, b) * data$model_weight)
 old_total <- colSums(base_P * data$model_weight)
-write_csv(data.frame(mode = alternatives, change_percent = 100 * (new_total / old_total - 1)),
-          file.path(out_dir, "one_additional_pt_transfer.csv"))
+one_transfer <- data.frame(mode = alternatives, change_percent = 100 * (new_total / old_total - 1))
+print(one_transfer, digits = 4)
+write_csv(one_transfer, file.path(final_out_dir, "one_additional_pt_transfer.csv"))
 rm(plus_transfer)
 
 
 ##### ---- 6) Apply to trip distribution from 2.2  #####
+if (isTRUE(RUN_OD_APPLICATION)) {
 # Mode probabilities of the observed commuter trips (same sample definition as
 # in 2.2: employed, weekday, Home -> Work) are averaged per OD pair and applied
 # to the gravity-model flows. WP is used for the averages but is NOT applied
@@ -641,12 +745,20 @@ if (!isTRUE(USE_WEIGHTS) || !identical(chosen_name, "M2_PT"))
   stop("Section 6 is configured for the WP-weighted M2 model.")
 for (p in c("archive", "askpass"))
   if (!requireNamespace(p, quietly = TRUE)) stop("Install the R package '", p, "' first.")
-od_out_dir <- file.path(out_dir, "OD_integration")
+od_out_dir <- file.path(final_out_dir, "OD_integration")
 dir.create(od_out_dir, recursive = TRUE, showWarnings = FALSE)
 
 # -- load calculated OD flows from 2.2 and the zone polygons --------------------
-if (!file.exists(gravity_file)) stop("Missing Section 2.2 OD CSV: ", gravity_file)
-if (!file.exists(zone_file)) stop("Missing NPVM zone GeoPackage: ", zone_file)
+if (!file.exists(gravity_file)) {
+  message("Select your current Assignment 2.2 'modelled_OD_trips.csv' file.")
+  gravity_file <- file.choose()
+}
+if (!file.exists(zone_file)) {
+  message("Select your Assignment 2.1 'trip_generation_home_work.gpkg' file.")
+  zone_file <- file.choose()
+}
+if (!file.exists(gravity_file) || !file.exists(zone_file))
+  stop("Required gravity OD or zone file was not selected.")
 od <- as.data.frame(read_csv(gravity_file,
                              col_types = cols(from_zone = col_character(), to_zone = col_character(),
                                               trips = col_double()),
@@ -826,11 +938,11 @@ apply_mode_shares <- function(pair_threshold, suffix) {
   use_origin <- !use_pair & !is.na(merged$n_origin) & merged$n_origin >= OD_MIN_ORIGIN_N
   use_dest   <- !use_pair & !use_origin & !is.na(merged$n_dest) & merged$n_dest >= OD_MIN_DEST_N
   merged$probability_source <- ifelse(use_pair, "OD_pair", ifelse(use_origin, "origin",
-                                      ifelse(use_dest, "destination", "regional")))
+                                                                  ifelse(use_dest, "destination", "regional")))
   for (m in alternatives) {
     merged[[paste0("p_", m)]] <- ifelse(use_pair, merged[[paste0("p_pair_", m)]],
-                                 ifelse(use_origin, merged[[paste0("p_origin_", m)]],
-                                 ifelse(use_dest, merged[[paste0("p_dest_", m)]], regional[[m]])))
+                                        ifelse(use_origin, merged[[paste0("p_origin_", m)]],
+                                               ifelse(use_dest, merged[[paste0("p_dest_", m)]], regional[[m]])))
     merged[[paste0("trips_", m)]] <- merged$trips * merged[[paste0("p_", m)]]
   }
   trcols <- paste0("trips_", alternatives)
@@ -884,8 +996,13 @@ p_cov <- ggplot(coverage_all, aes(scenario, share_gravity_trips, fill = probabil
        title = "Source of the mode probabilities applied to the OD matrix") +
   theme_minimal(base_size = 11) + theme(legend.position = "bottom") +
   guides(fill = guide_legend(nrow = 2))
-ggsave(file.path(out_dir, "fig_od_probability_coverage.png"), p_cov,
+ggsave(file.path(final_out_dir, "fig_od_probability_coverage.png"), p_cov,
        width = 16, height = 11, units = "cm", dpi = 300, bg = "white")
 
-message("Finished (", if (USE_WEIGHTS) "WP-weighted" else "unweighted", "). Outputs in: ",
-        normalizePath(out_dir))
+message("Full-sample M2 OD application finished. Outputs in: ",
+        normalizePath(final_out_dir))
+} else {
+  message("Section 6 OD application skipped (RUN_OD_APPLICATION = FALSE).")
+}
+message("Full-sample M2 estimation, VTT and elasticity outputs: ",
+        normalizePath(final_out_dir))
