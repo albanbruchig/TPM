@@ -32,9 +32,12 @@
 ##   paths to both mobility tools and to car km, and the two mobility tools have
 ##   a residual covariance (joint ownership decision).
 ##
-## Data protection: the SMP extract is course data. The script writes only
-## aggregated results (estimates, descriptive statistics, frequency tables,
-## figures), never individual records.
+## Data protection: the SMP data are course data. They are read directly from
+## the password-protected SMP_data_PWD.zip into memory (do not unzip the file);
+## the password is asked when the script runs (or read from the environment
+## variable SMP_ZIP_PASSWORD) and is never written in the script. The script
+## writes only aggregated results (estimates, descriptive statistics, frequency
+## tables, figures), never individual records.
 ## -----------------------------------------------------------------------------
 
 
@@ -44,7 +47,7 @@ options(max.print = 99999) # Set the max lines to be printed in the console
 options(width = 160)       # wide console output, so that the tables are not wrapped
 
 pkgs <- c("data.table", "ggplot2", "MASS", "lavaan", "semTools", "psych",
-          "tidyverse", "labelled", "patchwork")
+          "tidyverse", "labelled", "patchwork", "archive", "askpass")
 to_install <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)]
 if (length(to_install) > 0) install.packages(to_install)
 
@@ -60,10 +63,9 @@ library(patchwork)    # Combine the two panels of the results figure
 # MASS::select and dplyr::select clash: dplyr:: is written explicitly below.
 has_summarytools <- requireNamespace("summarytools", quietly = TRUE) # optional (hard to install on Mac)
 
-# ADJUST: folder that contains smp_w4_tpm.csv and variable_labels.csv (or a sub-folder of it)
+# ADJUST: folder that contains SMP_data_PWD.zip (directly or in a sub-folder)
 path_data   <- "/Users/albanbruchig/Documents/School/ETHZ/Fall/Transport Planning Methods/"
-smp_file    <- NULL   # NULL = search path_data and its sub-folders for smp_w4_tpm.csv
-labels_file <- NULL   # NULL = search for variable_labels.csv
+smp_zip     <- NULL   # NULL = search path_data and its sub-folders for SMP_data_PWD.zip
 out_dir     <- file.path(path_data, "output", "assignment_4")
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
@@ -88,8 +90,7 @@ find_input <- function(file, name) {
   if (length(hits) > 1) message("Several copies of ", name, " found, using: ", hits[1])
   hits[1]
 }
-smp_file    <- find_input(smp_file, "smp_w4_tpm.csv")
-labels_file <- find_input(labels_file, "variable_labels.csv")
+smp_zip <- find_input(smp_zip, "SMP_data_PWD.zip")
 
 # Small helpers
 valid <- function(x) {                     # SMP missing codes are negative (-9, -22 ... -99)
@@ -114,17 +115,51 @@ fit_table <- function(fit) {
 
 ### 1) Load SMP wave 4 -----------------------------------------------------------
 
-smp    <- read.csv(smp_file)                                     # Swiss Mobility Panel, wave 4
-labels <- read.csv(labels_file, stringsAsFactors = FALSE)        # variable labels
-if (!all(c("variable", "label") %in% names(labels))) names(labels)[1:2] <- c("variable", "label")
-
+# Read the data and the labels from the protected ZIP into memory (no file is extracted)
+read_protected_smp <- function(zfile) {
+  password <- Sys.getenv("SMP_ZIP_PASSWORD", unset = "")
+  if (!nzchar(password)) password <- askpass::askpass("Password for SMP_data_PWD.zip")
+  if (is.null(password) || !nzchar(password)) stop("No ZIP password entered.")
+  members <- archive::archive(zfile, password = password)$path
+  members <- members[!grepl("^__MACOSX/|/\\._", members)]
+  cat("Files in the ZIP:", paste(members, collapse = ", "), "\n")
+  pick <- function(pattern) {
+    hit <- members[grepl(pattern, basename(members), ignore.case = TRUE)]
+    if (length(hit) == 0) NA_character_ else hit[1]
+  }
+  smp_member <- pick("^smp_w4_tpm\\.(csv|parquet)$")
+  if (is.na(smp_member)) smp_member <- pick("smp.*\\.(csv|parquet)$")
+  if (is.na(smp_member)) stop("No SMP data file (csv/parquet) found in the ZIP.")
+  lab_member <- pick("label.*\\.csv$")
+  read_member <- function(name) {
+    con <- archive::archive_read(zfile, file = name, mode = if (grepl("parquet$", name)) "rb" else "r",
+                                 password = password)
+    on.exit(try(close(con), silent = TRUE), add = TRUE)
+    if (grepl("parquet$", name, ignore.case = TRUE)) {   # parquet: read the bytes, then parse in memory
+      bytes <- raw(0)
+      repeat { chunk <- readBin(con, "raw", 1e7); if (length(chunk) == 0) break; bytes <- c(bytes, chunk) }
+      return(as.data.frame(arrow::read_parquet(arrow::BufferReader$create(bytes))))
+    }
+    read.csv(con, stringsAsFactors = FALSE)
+  }
+  list(smp = read_member(smp_member), labels = if (!is.na(lab_member)) read_member(lab_member) else NULL)
+}
+smp_in <- read_protected_smp(smp_zip)
+smp    <- smp_in$smp                                             # Swiss Mobility Panel, wave 4
+labels <- smp_in$labels                                          # variable labels
+rm(smp_in)
 cat("SMP extract:", nrow(smp), "respondents,", ncol(smp), "columns\n")
-cat("Column names identical to the label file:", identical(colnames(smp), labels$variable), "\n")
 
 # combine labels with colnames (matched by name, so the order does not matter)
-lab_idx <- match(colnames(smp), labels$variable)
-for (i in seq_along(smp)) {
-  if (!is.na(lab_idx[i])) attr(smp[[i]], "label") <- labels$label[lab_idx[i]]
+if (!is.null(labels)) {
+  if (!all(c("variable", "label") %in% names(labels))) names(labels)[1:2] <- c("variable", "label")
+  cat("Column names identical to the label file:", identical(colnames(smp), labels$variable), "\n")
+  lab_idx <- match(colnames(smp), labels$variable)
+  for (i in seq_along(smp)) {
+    if (!is.na(lab_idx[i])) attr(smp[[i]], "label") <- labels$label[lab_idx[i]]
+  }
+} else {
+  message("No label file in the ZIP: variable labels are taken from the codebook only.")
 }
 
 # Variables of the conceptual model (see the codebook)
